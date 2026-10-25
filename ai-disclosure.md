@@ -1,0 +1,1 @@
+I used ai to explore what can the useful metrics be which can act self explanatory to any person in case of system failure, besides i used ai for debugging. also i used ai for alert_rules.yml where i explicity mentioned the prompt in the file itself

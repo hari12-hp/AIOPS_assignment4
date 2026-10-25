@@ -1,0 +1,197 @@
+groups:
+  - name: captioning-recording-rules
+    interval: 5s
+    rules:
+      # AI assistance prompt: "Record 5-minute and 1-hour application request error ratios; if no error series exists but request telemetry exists, return zero; preserve no-data when request telemetry has never been observed; guard the denominator against zero."
+      - record: caption:request_error_ratio:rate5m
+        expr: |
+          (
+            sum(rate(caption_requests_total{status!="success"}[5m]))
+            or (sum(rate(caption_requests_total[5m])) * 0)
+          )
+          / clamp_min(sum(rate(caption_requests_total[5m])), 1e-9)
+      - record: caption:request_error_ratio:rate1h
+        expr: |
+          (
+            sum(rate(caption_requests_total{status!="success"}[1h]))
+            or (sum(rate(caption_requests_total[1h])) * 0)
+          )
+          / clamp_min(sum(rate(caption_requests_total[1h])), 1e-9)
+
+      # AI assistance prompt: "Calculate the fraction of all captioning operations that succeed within 15 seconds; return zero when request observations exist but no successful <=15-second bucket exists; preserve no-data when no request observations have been seen; guard division by zero."
+      - record: caption:success_under_15s_ratio:rate5m
+        expr: |
+          (
+            sum(rate(caption_request_duration_seconds_bucket{le="15.0",status="success"}[5m]))
+            or (sum(rate(caption_request_duration_seconds_count[5m])) * 0)
+          )
+          / clamp_min(sum(rate(caption_request_duration_seconds_count[5m])), 1e-9)
+
+      # AI assistance prompt: "Record successful image throughput per second by mode over one minute."
+      - record: caption:image_throughput:rate1m
+        expr: sum by (mode) (rate(caption_images_processed_total{status="success"}[1m]))
+
+      # AI assistance prompt: "Record host CPU utilization as a ratio from node_exporter idle CPU counter rate."
+      - record: caption:host_cpu_utilization:ratio5m
+        expr: 1 - avg by (instance) (rate(node_cpu_seconds_total{job="node-exporter",mode="idle"}[5m]))
+
+  - name: captioning-application-alerts
+    interval: 5s
+    rules:
+      # AI assistance prompt: "Alert if the app metrics endpoint or the Node Exporter scrape target remains down for 30 seconds."
+      - alert: CaptionAppMetricsDown
+        expr: up{job="caption-app"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Caption application metrics endpoint is down"
+          description: "Prometheus cannot scrape the app's /metrics endpoint at {{ $labels.instance }}."
+
+      - alert: StreamlitHealthProbeDown
+        expr: probe_success{job="streamlit-blackbox"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Streamlit HTTP health probe failed"
+          description: "Blackbox Exporter cannot get HTTP 200 from Streamlit's /_stcore/health endpoint."
+
+      - alert: BlackboxExporterDown
+        expr: up{job="blackbox-exporter"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Blackbox Exporter is down"
+          description: "Streamlit HTTP probe metrics cannot be collected because the probe exporter is unavailable."
+
+      - alert: NodeExporterDown
+        expr: up{job="node-exporter"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node Exporter is down"
+          description: "Host CPU, memory, disk, and network metrics are unavailable."
+
+      # AI assistance prompt: "Use histogram_quantile over warm-phase inference-duration histogram buckets to alert when p95 model-generation latency exceeds 20 seconds for two minutes, excluding the cold-start sample."
+      - alert: HighInferenceLatency
+        expr: histogram_quantile(0.95, sum by (le,mode) (rate(caption_inference_duration_seconds_bucket{phase="warm"}[5m]))) > 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 CPU inference latency exceeds 20 seconds"
+          description: "The estimated p95 for mode {{ $labels.mode }} is {{ $value }} seconds."
+
+      # AI assistance prompt: "Alert on host CPU utilization above 90 percent for five minutes using node_cpu_seconds_total idle rate."
+      - alert: HighHostCPU
+        expr: 100 * caption:host_cpu_utilization:ratio5m > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host CPU utilization is high"
+          description: "Host CPU utilization at {{ $labels.instance }} is {{ $value }}%."
+
+      # AI assistance prompt: "Alert when the request error ratio exceeds 10 percent, using a recording rule that guards division by zero."
+      - alert: HighRequestErrorRatio
+        expr: caption:request_error_ratio:rate5m > 0.10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Captioning request error ratio exceeds 10 percent"
+          description: "The 5-minute non-success request ratio is {{ $value }}."
+
+      # AI assistance prompt: "For a 95 percent success-within-15-seconds SLO, alert when the 5-minute ratio is below 0.95 and requests are actually flowing."
+      - alert: CaptionRequestSLOBreach
+        expr: |
+          caption:success_under_15s_ratio:rate5m < 0.95
+          and sum(rate(caption_request_duration_seconds_count[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Captioning latency/success SLO is below target"
+          description: "The 5-minute success-within-15-seconds ratio is {{ $value }}; target is 0.95."
+
+      # AI assistance prompt: "Implement a multi-window error-budget burn alert for a 99 percent success SLO, firing when both 5-minute and 1-hour error ratios exceed 14.4 times the 1 percent budget."
+      - alert: ErrorBudgetBurnFast
+        expr: caption:request_error_ratio:rate5m > 0.144 and caption:request_error_ratio:rate1h > 0.144
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Captioning error budget is burning rapidly"
+          description: "Both short and long windows exceed 14.4x burn for a 99 percent success objective."
+
+      - alert: ModelLoadFailure
+        expr: increase(caption_model_load_failures_total[5m]) > 0
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: "The local captioning model failed to load"
+          description: "Check Python dependencies, cache permissions, and Hugging Face connectivity."
+
+      # AI assistance prompt: "Flag sustained application RSS growth above 256 KiB/s over 15 minutes as a possible memory leak; label it as a heuristic, not a diagnosis."
+      - alert: SustainedApplicationMemoryGrowth
+        expr: deriv(caption_process_rss_bytes[15m]) > 262144
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Python process memory is growing persistently"
+          description: "RSS growth is above 256 KiB/s; investigate after accounting for model load and batch size."
+
+      # AI assistance prompt: "Use predict_linear on available bytes to warn if the root filesystem is forecast to fall below 5 GiB in 24 hours, but require sufficient historical samples before trusting the forecast."
+      - alert: DiskFillingSoon
+        expr: |
+          (
+            predict_linear(
+              node_filesystem_avail_bytes{
+                fstype!~"tmpfs|overlay|squashfs",
+                job="node-exporter",
+                mountpoint="/"
+              }[6h],
+              24 * 3600
+            ) < 5 * 1024 * 1024 * 1024
+          )
+          and
+          (
+            count_over_time(
+              node_filesystem_avail_bytes{
+                fstype!~"tmpfs|overlay|squashfs",
+                job="node-exporter",
+                mountpoint="/"
+              }[6h]
+            ) >= 4000
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Root filesystem is forecast to run low"
+          description: "The six-hour linear forecast predicts under 5 GiB available in 24 hours. At a 5-second scrape interval, the forecast is evaluated only after at least 4,000 samples (about 5 hours 33 minutes) are available."
+
+      # AI assistance prompt: "Alert when Linux CPU pressure waiting time is increasing above 0.10 seconds per second for five minutes."
+      - alert: HighCPUPressure
+        expr: rate(node_pressure_cpu_waiting_seconds_total{job="node-exporter"}[5m]) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Linux CPU pressure is elevated"
+          description: "Processes are spending a notable fraction of time waiting for CPU capacity; this metric requires kernel PSI support."
+
+      # AI assistance prompt: "Alert if more than two ZIP archives are rejected within five minutes."
+      - alert: RejectedZipBurst
+        expr: sum(increase(caption_zip_rejected_total[5m])) > 2
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Multiple ZIP uploads were rejected"
+          description: "Review the rejection reasons for malformed, oversized, path-traversal, or high-expansion archives."

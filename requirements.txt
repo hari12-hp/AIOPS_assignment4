@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+streamlit==1.66.1
+prometheus-client==0.26.0
+transformers==5.20.2
+torch==2.14.1+cpu
+Pillow==13.0.0
+safetensors==0.8.0
+psutil==7.2.2

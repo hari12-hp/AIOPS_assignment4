@@ -1,0 +1,11 @@
+apiVersion: 1
+providers:
+  - name: "DA3408 Assignment 4"
+    orgId: 1
+    folder: "DA3408 / Observability"
+    type: file
+    disableDeletion: false
+    editable: true
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/grafana/dashboards
